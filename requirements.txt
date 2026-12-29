@@ -3,4 +3,5 @@ python-dotenv>=1.0.0
 numpy>=1.26.0
 flask>=3.0.0
 markdown>=3.5
+nh3>=0.3.8
 gunicorn>=21.0.0

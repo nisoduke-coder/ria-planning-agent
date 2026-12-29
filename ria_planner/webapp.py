@@ -17,6 +17,7 @@ import re
 from dataclasses import replace
 
 import markdown
+import nh3
 from flask import Flask, Response, jsonify, request
 from markupsafe import escape
 
@@ -59,6 +60,25 @@ def _password_gate():
     return Response(
         "Password required.", 401,
         {"WWW-Authenticate": 'Basic realm="Retirement Planner"'},
+    )
+
+
+# The only HTML an AI answer may use. No scripts, and no images either: an image
+# loads by itself, so its web address could be used to leak client data.
+SAFE_TAGS = {
+    "a", "blockquote", "br", "code", "em", "h1", "h2", "h3", "h4", "h5", "h6", "hr",
+    "li", "ol", "p", "pre", "strong", "table", "tbody", "td", "th", "thead", "tr", "ul",
+}
+
+
+def _ai_html(text):
+    """Turn AI-written Markdown into HTML that is safe to put on the page."""
+    return nh3.clean(
+        markdown.markdown(text, extensions=["tables"]),
+        tags=SAFE_TAGS,
+        attributes={"a": {"href", "title"}, "td": {"style"}, "th": {"style"}},
+        filter_style_properties={"text-align"},
+        url_schemes={"http", "https", "mailto"},
     )
 
 
@@ -643,8 +663,8 @@ def api_plan():
     try:
         text = draft_plan(profile, *pieces)
         md = build_markdown(profile, *pieces, plan_text=text)
-        return jsonify(html=markdown.markdown(text, extensions=["tables"]),
-                       md=md, report_html=markdown.markdown(md, extensions=["tables"]),
+        return jsonify(html=_ai_html(text),
+                       md=md, report_html=_ai_html(md),
                        filename=_dl_name(profile.name, "plan"))
     except RuntimeError as exc:
         return jsonify(error=str(escape(str(exc))))
@@ -667,8 +687,8 @@ def api_meeting():
         text = prep_meeting(profile, *pieces, context=context)
         md = build_markdown(profile, *pieces, plan_text=text,
                             heading="Pre-Meeting Briefing", draft_section="Briefing")
-        return jsonify(html=markdown.markdown(text, extensions=["tables"]),
-                       md=md, report_html=markdown.markdown(md, extensions=["tables"]),
+        return jsonify(html=_ai_html(text),
+                       md=md, report_html=_ai_html(md),
                        filename=_dl_name(profile.name, "meeting"))
     except RuntimeError as exc:
         return jsonify(error=str(escape(str(exc))))
@@ -717,8 +737,8 @@ def api_portfolio_analyze():
     try:
         text = portfolio_commentary(holdings, analysis, risk)
         md = build_portfolio_markdown(holdings, analysis, risk, text)
-        return jsonify(html=markdown.markdown(text, extensions=["tables"]),
-                       md=md, report_html=markdown.markdown(md, extensions=["tables"]),
+        return jsonify(html=_ai_html(text),
+                       md=md, report_html=_ai_html(md),
                        filename=f"portfolio-{risk}-{datetime.date.today().isoformat()}.md")
     except RuntimeError as exc:
         return jsonify(error=str(escape(str(exc))))
@@ -856,7 +876,7 @@ def api_chat():
                 continue
             text = "".join(b.text for b in resp.content if b.type == "text")
             banner = "".join(f"<p><strong>⚠️ {escape(w)}</strong></p>" for w in warnings)
-            return jsonify(html=banner + markdown.markdown(text, extensions=["tables"]), text=text)
+            return jsonify(html=banner + _ai_html(text), text=text)
         return jsonify(html="<p>I couldn't settle after several steps — try rephrasing.</p>", text="")
     except Exception:
         return jsonify(
@@ -874,7 +894,7 @@ def api_docqa():
             doc_text=(data.get("text") or "").strip() or None,
             pdf_b64=data.get("pdf_b64") or None,
         )
-        return jsonify(html=markdown.markdown(text, extensions=["tables"]))
+        return jsonify(html=_ai_html(text))
     except (ValueError, RuntimeError) as exc:
         return jsonify(error=str(escape(str(exc))))
     except Exception:
