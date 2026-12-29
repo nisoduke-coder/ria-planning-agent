@@ -782,6 +782,21 @@ def _apply_overrides(profile, ov):
     return replace(profile, **kw)
 
 
+# Above this yearly return, code (not the model) adds a warning to the answer.
+RETURN_WARNING_ABOVE = 0.10
+
+
+def _return_warning(profile):
+    """A plain-English warning if the assumed return is unusually high, else None."""
+    if profile.expected_return <= RETURN_WARNING_ABOVE:
+        return None
+    return (
+        f"Warning: this uses a {profile.expected_return * 100:g}% yearly return, above the "
+        f"{RETURN_WARNING_ABOVE:.0%} level this tool treats as unusually high. "
+        "Don't rely on this result for planning."
+    )
+
+
 @app.route("/api/chat", methods=["POST"])
 def api_chat():
     import anthropic
@@ -811,6 +826,7 @@ def api_chat():
     client = anthropic.Anthropic()
     messages = [{"role": h["role"], "content": h["content"]} for h in history if h.get("content")]
 
+    warnings = []
     try:
         for _ in range(4):
             resp = client.messages.create(
@@ -830,11 +846,17 @@ def api_chat():
                             f"projected nest egg ${nr.projected_nest_egg:,.0f}; target ${nr.target_nest_egg:,.0f}; "
                             f"{'on track' if nr.on_track else 'shortfall of $' + format(-nr.surplus_or_gap, ',.0f')}"
                         )
+                        warning = _return_warning(np_)
+                        if warning:
+                            out += "; " + warning
+                            if warning not in warnings:
+                                warnings.append(warning)
                         results.append({"type": "tool_result", "tool_use_id": block.id, "content": out})
                 messages.append({"role": "user", "content": results})
                 continue
             text = "".join(b.text for b in resp.content if b.type == "text")
-            return jsonify(html=markdown.markdown(text, extensions=["tables"]), text=text)
+            banner = "".join(f"<p><strong>⚠️ {escape(w)}</strong></p>" for w in warnings)
+            return jsonify(html=banner + markdown.markdown(text, extensions=["tables"]), text=text)
         return jsonify(html="<p>I couldn't settle after several steps — try rephrasing.</p>", text="")
     except Exception:
         return jsonify(
