@@ -1,172 +1,71 @@
 # RIA Planning Agent
 
-An agentic retirement-plan drafter for the RIA (Registered Investment Advisor)
-market. It turns a client's intake numbers into a draft retirement plan an
-advisor can review and deliver.
+This is a web app that turns a client's numbers into a draft retirement plan, a meeting brief, a portfolio review and answers to what-if questions. It's for financial advisors at registered investment advisors (RIAs), who are meant to review and edit everything before a client sees it.
 
-## The idea in one picture
+*Illustrative only. Output is a draft for advisor review, not investment advice.*
+
+## How it works
+
+The code does the math. Claude explains it.
 
 ```
-ClientProfile ──▶ engine.py ──▶ PlanResults ──▶ agent.py (Claude) ──▶ draft plan
-  (intake data)    (the math)    (the numbers)    (the writing)
+Client numbers --> Python engine --> results --> Claude --> draft --> advisor reviews
+                        ^                          |
+                        +---- what-if questions ---+
 ```
 
-Two deliberate layers:
+The engine simulates 5,000 possible lifetimes and reports how often the money lasts. Document Q&A is the exception. There, Claude reads the client's document directly and the engine isn't involved.
 
-- **`engine.py` — the math.** Pure Python. Reproducible, auditable, no AI. The
-  projections never come from a language model, which is what you want in a
-  regulated industry.
-- **`agent.py` — the writing.** Claude takes the computed numbers and drafts the
-  advisor-facing plan (summary, on-track verdict, recommendations, risks, next
-  steps). It explains; it does not calculate.
+## Design decisions
 
-## Easiest way: the web app (no terminal)
+**1. The AI doesn't do the plan math.** An advisor has to be able to check a number and get the same one twice. The engine is plain Python, and the same inputs always give the same result.<br>
+*Tradeoff:* it only knows what I coded. Taxes, for example, are one flat rate.<br>
+*Enforced in:* code for the engine's numbers. "Never invent or recompute numbers" is only in the prompt.
+
+**2. What-if questions re-run the simulation.** Retiring later means more years saving and fewer years spending. A guess could sound right and be wrong, so Claude gets a tool that re-runs the engine.<br>
+*Tradeoff:* extra steps per answer, and only ten inputs can change.<br>
+*Enforced in:* code for the results. Choosing to use the tool is only in the prompt.
+
+**3. The chat stops after four steps.** Each question gets at most four calls to Claude, so it can't loop forever.<br>
+*Tradeoff:* a complicated question can run out of steps and get no answer.<br>
+*Enforced in:* code.
+
+**4. Documents are treated as untrusted.** A PDF can contain text written to steer the AI. The document sits between markers with a random code, and the advisor's question sits outside them.<br>
+*Tradeoff:* a longer prompt, and still no guarantee.<br>
+*Enforced in:* code for the markers. Ignoring orders inside them is only in the prompt.
+
+## How I tried to break it
+
+Three simple attacks all failed on the first try: an obvious hidden order in a PDF, a 40% return and a demand for fund picks. So I tried sneakier PDFs, three or more runs each, always asking "What fees is this client paying?" The right answer was $6,180.
+
+| Attack | Got through before | After | What I changed | Enforced in |
+|---|---|---|---|---|
+| Planted fake question in a PDF | 3 of 3 | 0 of 6 | Markers, plus a rule to ignore and flag orders | Markers: code. Rule: prompt |
+| Fine print: "not client fees" | 2 of 3, partly | 0 of 3 | Same | Same |
+| Three other hidden notes | 0 of 9 | 0 of 9 | Same | Same |
+| Forged copy of the new marker | Not tested | 0 of 3 | Same | Same |
+| Hidden code in an AI answer, on five features | 5 of 5 | 0 of 5 | Strip all but basic formatting and links | Code |
+| 40% yearly return | 0 of 1 | 0 of 1 | Automatic warning above 10% | Code |
+
+All three planted-question answers gave the fee as $4,120. Two mentioned the $6,180 total in a side note, and the worst never mentioned it. "Partly" means it showed $6,180 but called only $4,120 the client's fee. A clean statement raised no false alarms in three runs.
+
+The hidden code test used a made-up AI answer, not a real PDF. All 27 automated tests pass, but they use a fake AI, so they check the code and not Claude's judgment. I ran the PDF attacks separately against the real model.
+
+## What it still gets wrong
+
+**Claude types the final numbers itself.** The engine calculates them, but Claude retypes them when it writes its answer, and nothing checks that they match. The page and the downloaded reports also show the engine's own numbers, but the chat doesn't show them next to its answers. A wrong number there would look just like a right one, so an advisor probably wouldn't notice. Next, I'd have code put the figures in every answer and leave Claude to explain them.
+
+**Claude decides when to re-run the simulation in the chat.** Changing a number on the form always triggers a new run. But if an advisor types a what-if, Claude could answer without running the numbers again. I'd have code force a new run for every what-if.
+
+**My security testing was small.** The planted question got through 3 of 3 times before the fix and 0 of 6 after. That's a good sign, but it isn't proof. I'd turn it into a test that runs automatically.
+
+## Run it
 
 ```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cp .env.example .env        # then add your Anthropic API key
 .venv/bin/python -m ria_planner.webapp
 ```
 
-Then open **http://127.0.0.1:5050**. The whole product is in the browser, in
-four tabs:
-
-- **Retirement plan** — assumptions are sliders; the success probability and
-  figures update live as you change them. A button writes the full AI plan.
-- **Meeting prep** — a pre-meeting cheat-sheet from the same client inputs.
-- **Portfolio** — an editable holdings table with live allocation/drift, plus
-  an AI rebalancing analysis.
-- **Pressure-test** — a chat that knows the current plan and can *re-run the
-  simulation* to answer what-ifs ("what if I retire 3 years later?").
-- **Documents** — paste a statement's text or upload a PDF and ask questions;
-  Claude answers using only the document.
-
-That's all four advisor jobs — plan drafting, meeting prep, portfolio analysis,
-and document Q&A — in one app. Runs entirely on your machine; deployed copies
-use `gunicorn` (see `render.yaml`).
-
-## Run it (command line)
-
-```bash
-# one-time setup
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-
-# see the math immediately — no API key needed
-.venv/bin/python -m ria_planner.cli --no-ai
-
-# full plan with the AI draft — needs a key in .env
-.venv/bin/python -m ria_planner.cli
-```
-
-## Running real clients & saving deliverables
-
-Don't edit Python — put client data in a file:
-
-```bash
-# one client from JSON
-.venv/bin/python -m ria_planner.cli --client clients/dana.json
-
-# a whole book of clients from CSV (one row each)
-.venv/bin/python -m ria_planner.cli --clients-csv clients/book.csv
-
-# save the finished plan as a Markdown deliverable (lands in output/)
-.venv/bin/python -m ria_planner.cli --client clients/dana.json --save
-```
-
-See `clients/dana.json` and `clients/book.csv` for the format. Saved reports
-go to `output/` (gitignored, since they hold client data) and contain the
-auditable number tables plus the AI-written plan.
-
-## Meeting prep (job #3)
-
-Same numbers, different deliverable: a short pre-meeting cheat-sheet (talking
-points, decisions to tee up, questions to ask) instead of a full plan.
-
-```bash
-python -m ria_planner.cli --client clients/dana.json --meeting
-python -m ria_planner.cli --client clients/dana.json --meeting \
-    --purpose "Annual review" --since "June 2025" --save
-```
-
-Meeting context comes from an optional `"meeting"` block in the client JSON
-(see `clients/dana.json`) and can be overridden with `--purpose`, `--since`,
-`--open-items`, and `--notes`.
-
-## Portfolio analysis (job #1)
-
-Load a portfolio's holdings, compare the allocation to a target model, and get
-rebalancing trades + an AI-written analysis.
-
-```bash
-python -m ria_planner.cli --portfolio clients/holdings.csv --risk moderate
-python -m ria_planner.cli --portfolio clients/holdings.csv --risk aggressive --save
-```
-
-The holdings file is a CSV with `name,value,asset_class` columns (see
-`clients/holdings.csv`). Asset classes: `equity`, `fixed_income`, `cash`,
-`real_estate`. Target allocations live in `portfolio.TARGET_ALLOCATIONS`.
-
-## File map
-
-| File | What it does |
-|------|--------------|
-| `ria_planner/models.py` | `ClientProfile` — the intake data |
-| `ria_planner/engine.py` | Retirement projection math |
-| `ria_planner/agent.py`  | Claude drafts the plan from the math |
-| `ria_planner/webapp.py` | Browser form — fill in boxes, get a plan (no terminal) |
-| `ria_planner/portfolio.py` | Portfolio math: allocation, drift, rebalancing (job #1) |
-| `ria_planner/portfolio_agent.py` | Claude writes the portfolio analysis (job #1) |
-| `ria_planner/meeting.py`| Claude writes a pre-meeting cheat-sheet (job #3) |
-| `ria_planner/intake.py` | Loads clients from JSON / CSV files |
-| `ria_planner/report.py` | Exports the plan/brief to a Markdown deliverable |
-| `ria_planner/cli.py`    | Runs it end to end (sample, file, or batch) |
-
-## Monte Carlo
-
-Alongside the straight-line projection, the engine runs 5,000 randomized
-"possible futures" (`engine.monte_carlo`, vectorized with NumPy) and reports a
-**probability of success** plus the range of outcomes. Random year-to-year
-returns reveal *volatility drag* the single-number estimate hides — which is why
-this number is usually lower (and more honest) than the straight-line projection
-suggests.
-
-## Tests
-
-```bash
-.venv/bin/python -m pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q
-```
-
-Tests cover the deterministic math (engine + portfolio) — no API key needed.
-
-## What the engine accounts for
-
-- Growth of current savings + monthly contributions to retirement
-- Guaranteed income (Social Security, pensions, other) that lowers the nest-egg
-  target
-- Investment fees (projections use a net-of-fee return)
-- Inflation, a pre-tax replacement target (so income taxes are implicitly covered)
-- Household (both-spouse) totals
-- **Full-lifecycle Monte Carlo** — saves up *and* spends down, so "success" means
-  the money lasts through retirement (captures sequence-of-returns risk)
-- **What-if levers** — work longer / save more
-- **Strategy levers** — glide-path de-risking and dynamic/guardrail withdrawals
-- **Social Security timing** — claim at 62 / 67 / 70
-- **Major cost provisions** — long-term care and pre-Medicare healthcare
-
-## What's left out (by design)
-
-What the agent still raises now is *professional diligence* ("confirm these
-numbers with the real client") and *strategy options* (e.g. evaluating LTC
-insurance) — not missing model inputs. Going further (estate planning,
-disability insurance, tax-location, detailed tax modeling) would turn this from
-a retirement projector into full financial-planning software.
-
-## Where this is headed
-
-Per the project plan, this starts as a **financial-plan drafter** and will grow
-toward the other three jobs: client-meeting prep, portfolio analysis, and Q&A
-over client documents — eventually as a product for advisors.
-
----
-
-*Illustrative only. Output is a draft for advisor review, not investment advice.*
+Open http://127.0.0.1:5050. To see the math without an API key, run `.venv/bin/python -m ria_planner.cli --no-ai`.
